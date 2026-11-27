@@ -1,0 +1,14 @@
+services:
+  bootstrap:
+    build:
+      context: .
+      args:
+        PWU_SERVER_URL: "${PWU_SERVER_URL:-}"
+    ports:
+      - "${PWU_BIND_ADDRESS:-127.0.0.1}:${PWU_PORT:-8080}:8080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!package_client.py
+!bootstrap/
+!bootstrap/Bootstrap-PrivateWindows.ps1
+!privacy-engine/
+!privacy-engine/Invoke-PrivacyAudit.ps1
