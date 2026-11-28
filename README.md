@@ -40,7 +40,7 @@ Ohne Voreinstellung fragt der Client in einer interaktiven Windows-PowerShell na
 
 ### Einzeiler für einen eigenen HTTPS-Downloadserver
 
-Bei einem mit `PWU_SERVER_URL` gebauten Image ist der parameterlose Einzeiler verfügbar. Er führt den vom Server gelieferten Code direkt aus. Für eine prüfbare Ausführung mit lokalem Datenschutz-Audit das ZIP verwenden. Die per Einzeiler geladene Einzeldatei enthält das Audit-Skript nicht.
+Bei einem mit `PWU_SERVER_URL` gebauten Image ist der parameterlose Einzeiler verfügbar. Er führt den vom Server gelieferten Code direkt aus. Für eine prüfbare Ausführung mit lokalem Datenschutz-Audit das ZIP verwenden. Der Einzeiler überspringt den lokalen Audit und meldet dafür `HARDEN SKIPPED`.
 
 ```powershell
 irm https://downloads.example.org/bootstrap.ps1 | iex

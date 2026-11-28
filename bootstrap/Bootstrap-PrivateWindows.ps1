@@ -141,16 +141,20 @@ try {
 
 # --- HARDEN (nur Audit, keine Apply-Funktion) --------------------------------
 try {
-    $auditScript = Join-Path $PSScriptRoot "..\privacy-engine\Invoke-PrivacyAudit.ps1"
-    if (Test-Path $auditScript) {
-        $auditJson = & $auditScript
-        Add-PhaseResult "HARDEN" "AUDIT_ONLY" (
-            "Nur Bestandsaufnahme durchgefuehrt (Profil '$Profile' noch nicht " +
-            "angewendet - keine Apply-Funktion vorhanden, siehe docs/PRIVACY.md). " +
-            "Audit-Groesse: $($auditJson.Length) Zeichen JSON."
-        )
+    if ([string]::IsNullOrEmpty($PSScriptRoot)) {
+        Add-PhaseResult "HARDEN" "SKIPPED" "Inline-Aufruf ohne lokales Audit-Skript. Fuer den Audit das ZIP-Paket verwenden."
     } else {
-        Add-PhaseResult "HARDEN" "SKIPPED" "Invoke-PrivacyAudit.ps1 nicht gefunden unter $auditScript"
+        $auditScript = Join-Path $PSScriptRoot "..\privacy-engine\Invoke-PrivacyAudit.ps1"
+        if (Test-Path -LiteralPath $auditScript -PathType Leaf) {
+            $auditJson = & $auditScript
+            Add-PhaseResult "HARDEN" "AUDIT_ONLY" (
+                "Nur Bestandsaufnahme durchgefuehrt (Profil '$Profile' noch nicht " +
+                "angewendet - keine Apply-Funktion vorhanden, siehe docs/PRIVACY.md). " +
+                "Audit-Groesse: $($auditJson.Length) Zeichen JSON."
+            )
+        } else {
+            Add-PhaseResult "HARDEN" "SKIPPED" "Invoke-PrivacyAudit.ps1 nicht gefunden unter $auditScript"
+        }
     }
 } catch {
     Add-PhaseResult "HARDEN" "FAILED" $_.Exception.Message
