@@ -44,9 +44,31 @@ Ohne vorbelegten Server und ohne `-ServerUrl` fragt der Client interaktiv nach d
 
 Das Archiv und seine SHA-256-Prüfsumme liegen auch am Docker-Downloadserver. `Get-FileHash` prüft die heruntergeladene Datei gegen eine separat vertrauenswürdig bezogene Prüfsumme. Beim Veröffentlichen eines Tags attestiert der GitHub-Workflow das ZIP aus dem Docker-Testjob. Verwende genau dieses geprüfte ZIP für das Release-Zubehör.
 
+## Frisch installiertes Windows vorbereiten
+
+Der vorhandene PWU-Broker wird vom mitgelieferten Client über seine API angesprochen. Windows Update verwendet für einen WSUS eine eigene Schnittstelle. Trage die Adresse des PWU-Brokers deshalb in den PWU-Client ein. Er kann den Offline-Katalog und die Updatepakete vom Broker abholen.
+
+1. Bereite ein Windows-Installationsmedium als beschreibbaren Ordner vor. Die Serveradresse muss aus dem Installationsnetz erreichbar sein, bevor ein Windows-Konto oder Tailscale eingerichtet ist.
+2. Kopiere die Setup-Dateien mit Python aus diesem Repository in das Medium. Der Befehl erhält vorhandene Setup-Hooks und bricht bei einer Kollision ab.
+
+```powershell
+python .\prepare_windows_setup.py D:\Win11-Medium --layout media --server-url https://updates.example.org
+```
+
+Die Dateien landen unter `sources\$OEM$\$$\Setup\Scripts`. Windows Setup kopiert sie nach `%WINDIR%\Setup\Scripts`. Der Setup-Hook registriert einen SYSTEM-Task und startet ihn. Der Task wartet über begrenzte Wiederholungsversuche auf einen erreichbaren Broker mit fertigem Katalog. Weitere Start- und Anmeldeereignisse können ihn erneut auslösen, bis die Einrichtung erfolgreich ist. Status und Fehler stehen in `%WINDIR%\Setup\Scripts\PrivateWindowsUpdates\setup.log` und `first-boot.log`.
+
+- **Nur mit LAN-HTTP.** Gib die ganze URL einschließlich `http://` und Port an und ergänze `--allow-http`. Verwende dafür ein vertrauenswürdiges, isoliertes Installationsnetz. Bei HTTPS muss die frische Windows-Installation dem Zertifikat vertrauen.
+- **Updates nach dem Start suchen.** Ergänze `--agent-root D:\private-windows-updates\client` mit dem geprüften Checkout des Broker-Clients. Damit führt der Task nach der Einrichtung den Offline-Scan aus und legt bis zu drei gefundene Updates zum Installieren ab. Der Task installiert keine Updates und startet Windows nicht neu.
+- **Vorhandenes Setup oder OEM-Schlüssel.** Nutze `--manual-hook` und rufe in deinem vorhandenen Setup-Hook oder als Administrator nach der ersten Anmeldung `%WINDIR%\Setup\Scripts\PrivateWindowsUpdates\Invoke-PwuFirstBoot.ps1 -Register` mit Windows PowerShell auf. Windows kann `SetupComplete.cmd` bei OEM-Schlüsseln überspringen. [Microsoft zu SetupComplete](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/add-a-custom-script-to-windows-setup) · [Erste Anmeldung mit FirstLogonCommands](https://learn.microsoft.com/en-us/windows-hardware/customize/desktop/unattend/microsoft-windows-shell-setup-firstlogoncommands)
+- **Gemountetes Windows-Image.** Arbeite auf einer Kopie von `install.wim`, mounte den gewünschten Index schreibbar mit DISM und führe denselben Befehl mit `--layout image` und dem Mountverzeichnis aus. Erst nach erfolgreichem Staging das Image mit `DISM /Unmount-Image /MountDir:<Pfad> /Commit` übernehmen. `/Discard` verwirft die Änderung an der gemounteten Kopie. [Microsoft zu DISM](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/mount-and-modify-a-windows-image-using-dism)
+
+Wenn Windows **bereits während der OOBE keinen Microsoft-Kontakt haben darf**, muss das Gerät vor dem ersten Start in ein Installationsnetz mit ausgehendem Internetzugriff gesperrt werden. Erlaube dort nur die lokale Infrastruktur, die Setup und Broker brauchen. Zum Abnahmetest gehören ein frischer Installationslauf auf der vorgesehenen Windows-Edition und ein Gateway-Protokoll für die gesamte Zeit von Setup bis zum ersten erfolgreichen PWU-Lauf.
+
 ## Tests
 
 - Windows PowerShell 5.1: `python tests/smoke_bootstrap.py`
+- Installationsträger und gemountetes Image: `python -m unittest discover -s tests -p 'test_*.py'`
+- SYSTEM-Task und Wiederholung: Windows-Job in GitHub Actions
 - Docker: `bash tests/smoke_distribution.sh dist`
 
 ## English summary

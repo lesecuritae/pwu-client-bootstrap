@@ -18,6 +18,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python tests/smoke_bootstrap.py
+      - run: python -m unittest discover -s tests -p "test_*.py"
+      - run: python tests/smoke_first_boot.py
 
   docker:
     runs-on: ubuntu-latest
