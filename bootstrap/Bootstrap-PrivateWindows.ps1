@@ -1,210 +1,170 @@
 <#
 .SYNOPSIS
-    Bootstrap fuer einen Windows-Client gegen den eigenen Update-Server
-    (Abschnitt 16). Durchlaeuft die dort vorgesehenen Phasen und baut dabei
-    ausschliesslich auf bereits real erprobten Bausteinen auf (Katalog-
-    Download/Scan aus dem Windows-Client-Testlauf, Privacy-Audit).
-
-.DESCRIPTION
-    WICHTIGER EHRLICHER HINWEIS (nicht beschoenigt): Dieses Skript wurde
-    gegen A9 getestet - einen seit Langem produktiv laufenden, durchgehend
-    mit dem Internet verbundenen Rechner, NICHT gegen eine frische
-    Windows-Installation vor dem ersten unbeschraenkten Internetzugang.
-    Die ISOLATED-Phase prueft deshalb auf A9 korrekt, dass KEINE externe
-    Netzwerksperre aktiv ist - das ist das erwartete, richtige Ergebnis
-    fuer diese Maschine, kein Fehler im Skript. Ein echter Nachweis der
-    vollstaendigen Erstinstallations-Abfolge (Abschnitt 16.2/Test 15)
-    braucht eine tatsaechlich frisch installierte, isolierte Testmaschine
-    und ist hier NICHT erbracht.
-
-    Die HARDEN-Phase ruft nur das bereits vorhandene, rein lesende
-    Privacy-Audit auf (Invoke-PrivacyAudit.ps1) - eine echte Apply-
-    Funktion mit Rollback existiert noch nicht (siehe docs/PRIVACY.md) und
-    wird hier bewusst NICHT vorgetaeuscht.
+    Validates an update server and configures the Windows client.
 
 .PARAMETER ServerUrl
-    Basis-URL des eigenen Update-Servers (LAN oder Tailscale). Optional: wenn
-    nicht angegeben, wird $DefaultServerUrl unten im Skript verwendet. Damit
-    kann dieses Skript vom eigenen Server als simpler Einzeiler ausgeliefert
-    werden (z.B. "irm https://dein-server/bootstrap.ps1 | iex"), ohne dass
-    Endnutzer irgendeinen Parameter mitgeben muessen - analog zum bekannten
-    "irm ... | iex"-Verteilmuster (z.B. massgrave/MAS), nur gegen den
-    EIGENEN Server statt gegen eine fremde URL.
+    Base URL of the update server. HTTPS is the default for bare hostnames.
 
-.PARAMETER Profile
-    Datenschutzprofil-Name (nur zur Protokollierung - keine echte Wirkung,
-    solange die Apply-Funktion fehlt).
+.PARAMETER AllowHttp
+    Allows an explicit http:// URL for a trusted local network.
+
+.PARAMETER CheckOnly
+    Checks the server and catalog without writing the client configuration.
+
+.PARAMETER ProbeMicrosoft
+    Runs an optional outbound connectivity probe. A failed request alone
+    cannot establish that the machine is isolated.
+
+.PARAMETER ConfigPath
+    Destination for the configuration file. Defaults to ProgramData.
 #>
+[CmdletBinding()]
 param(
     [string]$ServerUrl = "",
-
-    [string]$Profile = "Strict"
+    [string]$Profile = "Strict",
+    [switch]$AllowHttp,
+    [switch]$CheckOnly,
+    [switch]$ProbeMicrosoft,
+    [string]$ConfigPath = ""
 )
 
-# Vor dem Hosten auf dem eigenen Server EINMAL hier die echte URL eintragen,
-# damit Endnutzer das Skript ohne jeden Parameter per "irm <url> | iex"
-# starten koennen. Ein Aufruf mit -ServerUrl ueberschreibt diesen Default
-# weiterhin (z.B. zum Testen gegen eine andere Instanz).
+$ErrorActionPreference = "Stop"
 $DefaultServerUrl = "https://CHANGE-ME.example.ts.net"
+$script:Phases = [System.Collections.Generic.List[object]]::new()
 
-if ([string]::IsNullOrWhiteSpace($ServerUrl)) {
-    $ServerUrl = $DefaultServerUrl
-}
-if ($ServerUrl -eq "https://CHANGE-ME.example.ts.net") {
-    # Weder -ServerUrl noch ein fest eingetragener Default vorhanden: bei
-    # interaktiver Nutzung (Doppelklick/Konsole) einfach nachfragen, statt
-    # abzubrechen - so kann dasselbe generische Skript an jeden Nutzer
-    # weitergegeben werden, der dann nur die IP/Adresse seines eigenen
-    # Docker-/Update-Servers eintippt.
-    if ([Environment]::UserInteractive) {
-        Write-Host "Kein Update-Server hinterlegt." -ForegroundColor Yellow
-        $entered = Read-Host "Adresse des eigenen Update-Servers (z.B. 192.168.1.50:8080 oder server.ts.net)"
-        if ([string]::IsNullOrWhiteSpace($entered)) {
-            Write-Error "Keine Server-Adresse eingegeben - Abbruch."
-            exit 1
-        }
-        if ($entered -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') {
-            # Bloss eine IP/Hostname ohne Schema eingegeben - Docker-/LAN-
-            # Server haben ueblicherweise kein TLS-Zertifikat fuer eine
-            # blanke IP, deshalb Default http:// statt https://.
-            $entered = "http://$entered"
-        }
-        $ServerUrl = $entered
-    } else {
-        Write-Error (
-            "Kein ServerUrl gesetzt: entweder -ServerUrl beim Aufruf angeben, " +
-            "oder `$DefaultServerUrl oben in diesem Skript auf die eigene " +
-            "Server-Adresse aendern, bevor es ausgeliefert wird (nicht-" +
-            "interaktive Ausfuehrung kann nicht nachfragen)."
-        )
-        exit 1
-    }
-}
-$ServerUrl = $ServerUrl.TrimEnd("/")
-
-$ErrorActionPreference = "Continue"
-$script:Phases = [ordered]@{}
-
-function Add-PhaseResult($Name, $State, $Detail) {
-    $script:Phases[$Name] = [PSCustomObject]@{
+function Add-PhaseResult {
+    param([string]$Name, [string]$State, [string]$Detail)
+    $script:Phases.Add([PSCustomObject]@{
         Phase  = $Name
         State  = $State
         Detail = $Detail
         At     = (Get-Date -Format "o")
+    })
+    Write-Host "[$Name] $State - $Detail"
+}
+
+function Resolve-ServerUrl {
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        $Value = $DefaultServerUrl
     }
-    Write-Output "[$Name] $State - $Detail"
+    if ($Value -eq "https://CHANGE-ME.example.ts.net") {
+        $Value = Read-Host "Adresse des Update-Servers"
+    }
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        throw "Keine Serveradresse angegeben."
+    }
+    $Value = $Value.Trim()
+    if ($Value -match '[\s\x00-\x1f\\?#]') {
+        throw "Ungueltige Zeichen in der Serveradresse."
+    }
+    if ($Value -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') {
+        $Value = "https://$Value"
+    }
+
+    [uri]$uri = $null
+    if (-not [uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.Scheme -notin @("http", "https") -or
+        [string]::IsNullOrEmpty($uri.Host) -or $uri.UserInfo -or $uri.Port -eq 0) {
+        throw "Erwartet wird eine HTTP(S)-Basisadresse ohne Zugangsdaten."
+    }
+    if ($uri.Scheme -eq "http" -and -not $AllowHttp) {
+        throw "HTTP erfordert -AllowHttp. Verwende bevorzugt HTTPS."
+    }
+    return $uri.AbsoluteUri.TrimEnd("/")
 }
 
-# --- PRECHECK ---------------------------------------------------------------
-try {
-    $os = Get-ItemProperty "HKLM:/SOFTWARE/Microsoft/Windows NT/CurrentVersion"
-    $isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-        [Security.Principal.WindowsBuiltinRole]::Administrator
-    )
-    $c2rPath = "HKLM:/SOFTWARE/Microsoft/Office/ClickToRun/Configuration"
-    $officeDetected = Test-Path $c2rPath
+function Save-ClientConfig {
+    param([string]$Path, [string]$Url)
 
-    Add-PhaseResult "PRECHECK" "OK" (
-        "Build=$($os.CurrentBuild) DisplayVersion=$($os.DisplayVersion) " +
-        "Elevated=$isElevated OfficeDetected=$officeDetected"
-    )
-} catch {
-    Add-PhaseResult "PRECHECK" "FAILED" $_.Exception.Message
-    throw
-}
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    $directory = [IO.Path]::GetDirectoryName($fullPath)
+    [IO.Directory]::CreateDirectory($directory) | Out-Null
+    $staged = Join-Path $directory (".pwu-config-" + [guid]::NewGuid().ToString("N") + ".tmp")
+    $json = @{
+        ServerUrl    = $Url
+        Profile      = $Profile
+        ConfiguredAt = (Get-Date -Format "o")
+    } | ConvertTo-Json
 
-# --- ISOLATED ----------------------------------------------------------------
-# Prueft, ob eine externe Netzwerksperre aktiv ist (Abschnitt 16.2: muss
-# AUSSERHALB von Windows selbst erfolgen, z.B. am Gateway - dieses Skript
-# kann sie nicht setzen, nur ihr Vorhandensein erkennen).
-try {
-    $canReachMicrosoft = $false
     try {
-        $probe = Invoke-WebRequest -Uri "http://www.msftconnecttest.com/connecttest.txt" -UseBasicParsing -TimeoutSec 5
-        $canReachMicrosoft = ($probe.StatusCode -eq 200)
-    } catch {
-        $canReachMicrosoft = $false
-    }
-
-    if ($canReachMicrosoft) {
-        Add-PhaseResult "ISOLATED" "NOT_ISOLATED" (
-            "Microsoft direkt erreichbar - keine externe Netzwerksperre aktiv. " +
-            "Fuer eine echte Erstinstallation muesste diese Sperre VOR diesem " +
-            "Skript am Gateway gesetzt sein (Abschnitt 16.2)."
-        )
-    } else {
-        Add-PhaseResult "ISOLATED" "OK" "Microsoft nicht direkt erreichbar - Isolation wirkt wie erwartet."
-    }
-} catch {
-    Add-PhaseResult "ISOLATED" "FAILED" $_.Exception.Message
-}
-
-# --- HARDEN (nur Audit, keine Apply-Funktion) --------------------------------
-try {
-    if ([string]::IsNullOrEmpty($PSScriptRoot)) {
-        Add-PhaseResult "HARDEN" "SKIPPED" "Inline-Aufruf ohne lokales Audit-Skript. Fuer den Audit das ZIP-Paket verwenden."
-    } else {
-        $auditScript = Join-Path $PSScriptRoot "..\privacy-engine\Invoke-PrivacyAudit.ps1"
-        if (Test-Path -LiteralPath $auditScript -PathType Leaf) {
-            $auditJson = & $auditScript
-            Add-PhaseResult "HARDEN" "AUDIT_ONLY" (
-                "Nur Bestandsaufnahme durchgefuehrt (Profil '$Profile' noch nicht " +
-                "angewendet - keine Apply-Funktion vorhanden, siehe docs/PRIVACY.md). " +
-                "Audit-Groesse: $($auditJson.Length) Zeichen JSON."
-            )
+        [IO.File]::WriteAllText($staged, $json, [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($fullPath)) {
+            [IO.File]::Replace($staged, $fullPath, [NullString]::Value)
         } else {
-            Add-PhaseResult "HARDEN" "SKIPPED" "Invoke-PrivacyAudit.ps1 nicht gefunden unter $auditScript"
+            [IO.File]::Move($staged, $fullPath)
+        }
+    } finally {
+        if ([IO.File]::Exists($staged)) {
+            [IO.File]::Delete($staged)
         }
     }
-} catch {
-    Add-PhaseResult "HARDEN" "FAILED" $_.Exception.Message
+    return $fullPath
 }
 
-# --- CONFIGURE ----------------------------------------------------------------
+$phase = "PRECHECK"
+$exitCode = 0
 try {
-    $configDir = "C:/ProgramData/PrivateWindowsUpdates"
-    New-Item -ItemType Directory -Force -Path $configDir | Out-Null
-    $configFile = "$configDir/server-config.json"
-    @{ ServerUrl = $ServerUrl; Profile = $Profile; ConfiguredAt = (Get-Date -Format "o") } |
-        ConvertTo-Json | Set-Content -Path $configFile
-    Add-PhaseResult "CONFIGURE" "OK" "Lokale Serverkonfiguration geschrieben: $configFile"
-} catch {
-    Add-PhaseResult "CONFIGURE" "FAILED" $_.Exception.Message
-}
+    $ServerUrl = Resolve-ServerUrl $ServerUrl
+    $os = Get-ItemProperty "HKLM:/SOFTWARE/Microsoft/Windows NT/CurrentVersion"
+    Add-PhaseResult $phase "OK" "Windows-Build $($os.CurrentBuild), Server $ServerUrl"
 
-# --- CONNECT -------------------------------------------------------------------
-try {
-    $health = Invoke-RestMethod -Uri "$ServerUrl/api/v1/health" -TimeoutSec 10
-    if ($health.status -eq "ok") {
-        Add-PhaseResult "CONNECT" "OK" "Eigener Server unter $ServerUrl erreichbar."
-    } else {
-        Add-PhaseResult "CONNECT" "FAILED" "Unerwartete Health-Antwort: $($health | ConvertTo-Json -Compress)"
+    if ($ProbeMicrosoft) {
+        $phase = "ISOLATED"
+        try {
+            $probe = Invoke-WebRequest -Uri "http://www.msftconnecttest.com/connecttest.txt" -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0
+            if ($probe.StatusCode -eq 200 -and $probe.Content.Trim() -eq "Microsoft Connect Test") {
+                Add-PhaseResult $phase "NOT_ISOLATED" "Microsoft-Verbindungstest erreichbar."
+            } else {
+                Add-PhaseResult $phase "UNVERIFIED" "Unerwartete Probeantwort."
+            }
+        } catch {
+            Add-PhaseResult $phase "UNVERIFIED" "Microsoft-Probe fehlgeschlagen. Ursache der Nichterreichbarkeit offen."
+        }
     }
-} catch {
-    Add-PhaseResult "CONNECT" "FAILED" $_.Exception.Message
-}
 
-# --- VALIDATE ------------------------------------------------------------------
-# Nutzt bewusst dieselbe, bereits real erprobte Logik aus
-# Invoke-UpdateCheck.ps1 (Katalog-Info-Abfrage) statt einer neuen,
-# ungetesteten Variante.
-try {
-    $info = Invoke-RestMethod -Uri "$ServerUrl/api/v1/catalogs/windows/latest/info" -TimeoutSec 15
-    if ($info.sha256) {
-        Add-PhaseResult "VALIDATE" "OK" "Katalog-Metadaten abrufbar (sha256=$($info.sha256))."
-    } else {
-        Add-PhaseResult "VALIDATE" "FAILED" "Katalog-Metadaten unvollstaendig."
+    $phase = "CONNECT"
+    $health = Invoke-RestMethod -Uri "$ServerUrl/api/v1/health" -TimeoutSec 10 -MaximumRedirection 0
+    if ($health.status -ne "ok") {
+        throw "Der Server meldet keinen betriebsbereiten Zustand."
     }
+    Add-PhaseResult $phase "OK" "Update-Server erreichbar."
+
+    $phase = "VALIDATE"
+    $info = Invoke-RestMethod -Uri "$ServerUrl/api/v1/catalogs/windows/latest/info" -TimeoutSec 15 -MaximumRedirection 0
+    if ([string]$info.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or [string]$info.size -notmatch '^[1-9][0-9]*$') {
+        throw "Katalog-Metadaten enthalten keinen gueltigen SHA-256-Wert oder keine gueltige Groesse."
+    }
+    Add-PhaseResult $phase "OK" "Katalog-Metadaten gueltig."
+
+    $phase = "HARDEN"
+    $auditScript = if ($PSScriptRoot) {
+        Join-Path $PSScriptRoot "..\privacy-engine\Invoke-PrivacyAudit.ps1"
+    }
+    if ($auditScript -and (Test-Path -LiteralPath $auditScript -PathType Leaf)) {
+        & $auditScript | Out-Null
+        Add-PhaseResult $phase "AUDIT_ONLY" "Datenschutz-Audit ausgefuehrt."
+    } else {
+        Add-PhaseResult $phase "SKIPPED" "Kein mitgeliefertes Audit-Skript gefunden."
+    }
+
+    $phase = "CONFIGURE"
+    if ($CheckOnly) {
+        Add-PhaseResult $phase "SKIPPED" "CheckOnly. Konfiguration bleibt erhalten."
+    } else {
+        if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
+            $ConfigPath = Join-Path $env:ProgramData "PrivateWindowsUpdates\server-config.json"
+        }
+        $written = Save-ClientConfig -Path $ConfigPath -Url $ServerUrl
+        Add-PhaseResult $phase "OK" "Konfiguration gespeichert: $written"
+    }
+    Add-PhaseResult "READY" "READY" "Pruefungen abgeschlossen."
 } catch {
-    Add-PhaseResult "VALIDATE" "FAILED" $_.Exception.Message
+    Add-PhaseResult $phase "FAILED" $_.Exception.Message
+    Add-PhaseResult "READY" "FAILED" "Einrichtung abgebrochen."
+    $exitCode = 1
 }
 
-# --- READY -----------------------------------------------------------------
-$failed = $script:Phases.Values | Where-Object { $_.State -eq "FAILED" }
-if ($failed.Count -gt 0) {
-    Add-PhaseResult "READY" "FAILED" "$($failed.Count) Phase(n) fehlgeschlagen - externe Internetsperre bliebe aktiv (Abschnitt 16.4)."
-} else {
-    Add-PhaseResult "READY" "READY" "Alle Phasen abgeschlossen (ISOLATED kann auf einem bereits verbundenen Testrechner korrekt NOT_ISOLATED melden, siehe Skriptkopf)."
-}
-
-$script:Phases.Values | ConvertTo-Json -Depth 4
+ConvertTo-Json -InputObject $script:Phases.ToArray() -Depth 4
+exit $exitCode

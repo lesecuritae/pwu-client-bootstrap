@@ -6,7 +6,7 @@ PowerShell-Client und Docker-Downloadserver für eine selbst gehostete Windows- 
 
 Das Windows-Skript prüft den Rechner und die Erreichbarkeit des Update-Servers, führt mit dem ZIP-Paket einen lokalen Datenschutz-Audit aus und schreibt die Serveradresse nach `C:\ProgramData\PrivateWindowsUpdates\server-config.json`. Es prüft außerdem, ob der Server Katalogmetadaten liefert. Für das Schreiben unter `ProgramData` kann eine administrative PowerShell erforderlich sein.
 
-Der Docker-Container liefert den Client aus. Der eigentliche Update-Server wird separat vorausgesetzt. Der Audit liest lokale Einstellungen und wendet keine Härtung an. Der Bootstrap versucht einmal, den Microsoft-Verbindungstest zu erreichen, um eine bestehende Netzwerksperre zu prüfen.
+Der Docker-Container liefert den Client aus. Der eigentliche Update-Server wird separat vorausgesetzt. Der Audit liest lokale Einstellungen. Standardmäßig kontaktiert der Bootstrap nur den angegebenen Update-Server. Der optionale Schalter `-ProbeMicrosoft` prüft die Erreichbarkeit eines Microsoft-Testendpunkts. Ein fehlgeschlagener Probeaufruf allein beweist keine Isolation.
 
 ## Docker starten
 
@@ -24,28 +24,31 @@ PWU_SERVER_URL=https://updates.example.org docker compose up -d --build
 
 ## Windows-Client starten
 
-Für den vollständigen Ablauf `pwu-client-bootstrap.zip` und die Prüfsumme `pwu-client-bootstrap.zip.sha256` vom Downloadserver laden. Die SHA-256-Prüfsumme lässt sich mit `Get-FileHash .\pwu-client-bootstrap.zip` vergleichen. Das ZIP entpacken und beide Skripte vor dem Start prüfen. Ihre relativen Pfade bleiben erhalten.
+Lade `pwu-client-bootstrap.zip` aus dem gewünschten GitHub-Release. Prüfe bei Releases mit Build-Attestierung die Herkunft mit einer aktuellen GitHub CLI, bevor du das Paket entpackst oder ausführst. Ersetze `vX.Y.Z` durch den gewünschten Tag. Bei einem fehlenden Herkunftsnachweis bricht das Beispiel vor dem Entpacken ab. Eine selbst konfigurierte Kopie aus dem Docker-Downloadserver hat einen eigenen Hash und braucht ihren eigenen vertrauenswürdigen Herkunftsnachweis.
 
 ```powershell
+gh attestation verify .\pwu-client-bootstrap.zip --repo lesecuritae/pwu-client-bootstrap --signer-workflow lesecuritae/pwu-client-bootstrap/.github/workflows/test.yml --source-ref refs/tags/vX.Y.Z
+if ($LASTEXITCODE -ne 0) { throw "Paket-Herkunft konnte nicht verifiziert werden." }
 Expand-Archive .\pwu-client-bootstrap.zip -DestinationPath .\pwu-client-bootstrap
 Set-Location .\pwu-client-bootstrap
-.\bootstrap\Bootstrap-PrivateWindows.ps1
+.\bootstrap\Bootstrap-PrivateWindows.ps1 -ServerUrl https://updates.example.org -CheckOnly
 ```
 
-Ohne Voreinstellung fragt der Client in einer interaktiven Windows-PowerShell nach der Serveradresse. Eine Adresse ohne Schema wird als HTTP interpretiert. Für nicht interaktive Ausführung den Server beim Build vorbelegen oder beim Aufruf angeben.
+`-CheckOnly` prüft Server und Katalog, ohne die Konfiguration zu schreiben. Ohne diesen Schalter speichert der Client die Adresse nach erfolgreicher Prüfung. Ein Fehler liefert Exitcode 1. Der lokale Datenschutz-Audit läuft mit dem ZIP-Paket. Beim einzelnen Skript bleibt er aus.
+
+Ohne vorbelegten Server und ohne `-ServerUrl` fragt der Client interaktiv nach der Adresse. Eine Eingabe ohne Schema verwendet HTTPS. Für einen ausdrücklich gewählten HTTP-Server im eigenen LAN gilt beispielsweise:
 
 ```powershell
-.\bootstrap\Bootstrap-PrivateWindows.ps1 -ServerUrl https://updates.example.org
+.\bootstrap\Bootstrap-PrivateWindows.ps1 -ServerUrl http://192.168.1.50:8080 -AllowHttp
 ```
 
-### Einzeiler für einen eigenen HTTPS-Downloadserver
+Das Archiv und seine SHA-256-Prüfsumme liegen auch am Docker-Downloadserver. `Get-FileHash` prüft die heruntergeladene Datei gegen eine separat vertrauenswürdig bezogene Prüfsumme. Beim Veröffentlichen eines Tags attestiert der GitHub-Workflow das ZIP aus dem Docker-Testjob. Verwende genau dieses geprüfte ZIP für das Release-Zubehör.
 
-Bei einem mit `PWU_SERVER_URL` gebauten Image ist der parameterlose Einzeiler verfügbar. Er führt den vom Server gelieferten Code direkt aus. Für eine prüfbare Ausführung mit lokalem Datenschutz-Audit das ZIP verwenden. Der Einzeiler überspringt den lokalen Audit und meldet dafür `HARDEN SKIPPED`.
+## Tests
 
-```powershell
-irm https://downloads.example.org/bootstrap.ps1 | iex
-```
+- Windows PowerShell 5.1: `python tests/smoke_bootstrap.py`
+- Docker: `bash tests/smoke_distribution.sh dist`
 
 ## English summary
 
-Build the Docker image to serve the Windows client bundle. Extract the ZIP and run the bootstrap script in Windows PowerShell. Set `PWU_SERVER_URL` at build time or pass `-ServerUrl` to select your existing update server. The bundle includes a read-only privacy audit.
+The Docker image serves the Windows client bundle. Verify the release ZIP against the expected GitHub repository, workflow, and tag before extracting it. Run the bootstrap with `-CheckOnly` to test the server and catalog without changing the local configuration. A failed check preserves the previous configuration and returns exit code 1. Bare hostnames use HTTPS by default. Use `-AllowHttp` only for an explicitly entered HTTP address on a trusted LAN.
