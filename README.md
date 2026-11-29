@@ -64,6 +64,12 @@ Die Dateien landen unter `sources\$OEM$\$$\Setup\Scripts`. Windows Setup kopiert
 
 Wenn Windows **bereits während der OOBE keinen Microsoft-Kontakt haben darf**, muss das Gerät vor dem ersten Start in ein Installationsnetz mit ausgehendem Internetzugriff gesperrt werden. Erlaube dort nur die lokale Infrastruktur, die Setup und Broker brauchen. Zum Abnahmetest gehören ein frischer Installationslauf auf der vorgesehenen Windows-Edition und ein Gateway-Protokoll für die gesamte Zeit von Setup bis zum ersten erfolgreichen PWU-Lauf.
 
+## Erprobter Installationspfad
+
+Windows 11 Enterprise LTSC 2024 wurde in einer VMware-VM über das vorbereitete Medium frisch installiert. Die VM hatte keine Standardroute ins Internet. Nach einer vorübergehenden HTTP-503-Antwort wiederholte der SYSTEM-Task die Katalogprüfung selbstständig und speicherte anschließend die Broker-Konfiguration. Der native Windows Update Agent las danach den über den Broker geladenen Offline-Katalog. Der Client lud das dabei gefundene Microsoft-Paket KB890830 (x64, v5.147) vollständig und prüfte dessen SHA-256. Nach Prüfung der Microsoft-Signatur lief das Paket in der VM separat im Erkennungsmodus mit Exitcode 0 und neuem Scanprotokoll. Die Installation kumulativer Windows-Updates und Office-Updates bleibt separat zu prüfen.
+
+Für eine Installation mit Tailscale kann das Windows-MSI auf dem Medium liegen. Die erste Anmeldung im Tailnet braucht weiterhin eine Verbindung zum Tailscale-Koordinationsdienst. Falls die Registrierung ohne Browser erfolgen soll, erst nach der Installation einen einmalig nutzbaren Auth Key bereitstellen. Der Schlüssel gehört weder ins Installationsmedium noch in ein verteiltes Skript. [Windows-MSI](https://tailscale.com/docs/install/windows/msi) · [Auth Keys](https://tailscale.com/docs/features/access-control/auth-keys)
+
 ## Tests
 
 - Windows PowerShell 5.1: `python tests/smoke_bootstrap.py`
